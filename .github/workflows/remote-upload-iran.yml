@@ -1,0 +1,133 @@
+# remote-upload-iran v2
+name: remote-upload-iran
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: file link
+        required: true
+      path:
+        description: file path or folder in the repository
+        required: false
+        default: ''
+      extract:
+        description: unzip the downloaded zip into the folder
+        required: false
+        default: 'false'
+      proxy:
+        description: auto, or a proxy with an Iranian exit IP
+        required: false
+        default: 'auto'
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Hide own proxy in logs
+        run: |
+          P=$(jq -r '.inputs.proxy // "auto"' "$GITHUB_EVENT_PATH")
+          if [ "$P" != "auto" ]; then echo "::add-mask::$P"; fi
+
+      - name: Download through an Iranian IP
+        env:
+          SRC_URL: ${{ inputs.url }}
+          PROXY_IN: ${{ inputs.proxy }}
+          LIST_URL: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/IR/data.txt
+        run: |
+          set +e
+          mkdir -p /tmp/ir && cd /tmp/ir
+          if [ "$PROXY_IN" = "auto" ]; then
+            curl -sfL --max-time 30 "$LIST_URL" | tr -d '\r' | grep -E '^(http|https|socks4|socks5)://' | shuf > list.txt
+          else
+            printf '%s\n' "$PROXY_IN" > list.txt
+          fi
+          echo "proxies found: $(grep -c . list.txt)"
+          if [ "$PROXY_IN" = "auto" ]; then
+            # test all of them together (40 at a time) and keep the ones with an Iranian exit IP
+            cat > check.sh <<'SH'
+          link="$1"
+          case "$link" in
+            socks5://*) PX="socks5h://${link#socks5://}" ;;
+            socks4://*) PX="socks4a://${link#socks4://}" ;;
+            *) PX="$link" ;;
+          esac
+          CC=$(curl -x "$PX" -s --max-time 12 https://ipinfo.io/country | tr -d '\r\n ')
+          [ "$CC" = "IR" ] && echo "$link"
+          SH
+            xargs -r -n 1 -P 40 bash check.sh < list.txt > good.txt
+            mv good.txt list.txt
+            echo "working Iranian proxies: $(grep -c . list.txt)"
+          fi
+          if grep -Eq '^(vless|vmess|trojan|ss)://' list.txt; then
+            curl -sfL -o xray.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip && unzip -oq xray.zip -d xray
+            curl -sfL -o knife.zip https://github.com/lilendian0x00/xray-knife/releases/latest/download/Xray-knife-linux-64.zip && unzip -oq knife.zip -d knife
+            chmod +x xray/xray knife/xray-knife
+          fi
+          START=$(date +%s); n=0; OK=no
+          while IFS= read -r link <&3; do
+            [ -z "$link" ] && continue
+            [ $(( $(date +%s) - START )) -gt 2400 ] && { echo "time limit reached"; break; }
+            n=$((n+1)); XPID=""
+            case "$link" in
+              vless://*|vmess://*|trojan://*|ss://*)
+                ./knife/xray-knife parse -c "$link" --json > config.json 2>/dev/null || { echo "[$n] could not read the config"; continue; }
+                jq '.inbounds=[{"port":10808,"listen":"127.0.0.1","protocol":"socks","settings":{"auth":"noauth"}}]' config.json > run.json
+                ./xray/xray run -c run.json > xray.log 2>&1 &
+                XPID=$!; sleep 3; PX="socks5h://127.0.0.1:10808" ;;
+              socks5://*) PX="socks5h://${link#socks5://}" ;;
+              socks4://*) PX="socks4a://${link#socks4://}" ;;
+              *) PX="$link" ;;
+            esac
+            CC=$(curl -x "$PX" -s --max-time 12 https://ipinfo.io/country | tr -d '\r\n ')
+            [ ${#CC} -eq 2 ] || CC=$(curl -x "$PX" -s --max-time 12 'http://ip-api.com/line/?fields=countryCode' | tr -d '\r\n ')
+            if [ "$CC" = "IR" ]; then
+              echo "[$n] Iranian IP confirmed, downloading ..."
+              rm -f file.bin
+              SPEED=$(curl -x "$PX" -fL --connect-timeout 20 --speed-limit 3000 --speed-time 60 --max-time 1500 -A 'Mozilla/5.0' -o file.bin -w '%{speed_download}' "$SRC_URL")
+              RC=$?
+              [ $RC -eq 0 ] && [ -s file.bin ] && OK=yes || echo "[$n] download failed (curl code $RC)"
+            else
+              echo "[$n] no answer or not Iranian (country: ${CC:-none})"
+            fi
+            [ -n "$XPID" ] && kill $XPID 2>/dev/null
+            [ "$OK" = yes ] && break
+          done 3< list.txt
+          if [ "$OK" != yes ]; then echo "ERROR: no Iranian proxy could download the file"; exit 1; fi
+          echo "AVG_SPEED_SERVER: $(awk -v s="$SPEED" 'BEGIN{printf "%.2f", s/1048576}') MB/s"
+          echo "size: $(stat -c %s file.bin) bytes, type: $(file -b file.bin | cut -c1-80)"
+
+      - name: Save in the repository
+        env:
+          DEST: ${{ inputs.path }}
+          EXTRACT: ${{ inputs.extract }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          DEST="${DEST#/}"; DEST="${DEST%/}"
+          case "/$DEST/" in */../*|*/.git/*|*/.github/*) echo "ERROR: bad path"; exit 1 ;; esac
+          SIZE=$(stat -c %s /tmp/ir/file.bin)
+          if [ "$EXTRACT" = "true" ]; then
+            D="./${DEST:-.}"; mkdir -p "$D"
+            unzip -oq /tmp/ir/file.bin -d "$D" -x '.git/*' '.github/*'
+            if [ -n "$(find . -path ./.git -prune -o -type f -size +99M -print)" ]; then echo "ERROR: a file in the ZIP is 100MB or more"; exit 1; fi
+          else
+            [ -n "$DEST" ] || { echo "ERROR: empty file name"; exit 1; }
+            if [ "$SIZE" -ge 104857600 ]; then
+              cp /tmp/ir/file.bin "/tmp/ir/$(basename "$DEST")"
+              gh release create "remote-$GITHUB_RUN_ID" "/tmp/ir/$(basename "$DEST")" --title "remote-$GITHUB_RUN_ID" --notes "file of 100MB or more"
+              exit 0
+            fi
+            mkdir -p "./$(dirname "$DEST")"
+            cp /tmp/ir/file.bin "./$DEST"
+          fi
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add -A -f -- "./${DEST:-.}"
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git commit -qm "Remote upload from Iran [skip ci]"
+          git pull --rebase -q
+          git push -q
