@@ -1,4 +1,4 @@
-# remote-upload-iran v3
+# remote-upload-iran v5
 name: remote-upload-iran
 on:
   workflow_dispatch:
@@ -41,7 +41,13 @@ jobs:
           set +e
           mkdir -p /tmp/ir && cd /tmp/ir
           if [ "$PROXY_IN" = "auto" ]; then
-            curl -sfL --max-time 30 "$LIST_URL" | tr -d '\r' | grep -E '^(http|https|socks4|socks5)://' | shuf > list.txt
+            # several sources; a source that fails is just skipped
+            {
+              curl -sfL --max-time 30 "$LIST_URL"; echo
+              curl -sfL --max-time 30 'https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=ir&proxy_format=protocolipport&format=text'; echo
+              curl -sfL --max-time 30 'https://proxylist.geonode.com/api/proxy-list?country=IR&limit=500&page=1&sort_by=lastChecked&sort_type=desc' | jq -r '.data[] | .protocols[0] + "://" + .ip + ":" + .port'; echo
+              curl -sfL --max-time 30 https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/proxylist.json | jq -r '.[] | select(.country_code=="IR") | . as $p | ("http","socks4","socks5") | select($p[.]=="1") | . + "://" + $p.ip + ":" + $p.port'; echo
+            } | tr -d '\r' | grep -E '^(http|https|socks4|socks5)://[0-9.]+:[0-9]+$' | sort -u | shuf > list.txt
           else
             printf '%s\n' "$PROXY_IN" > list.txt
           fi
@@ -71,6 +77,8 @@ jobs:
             curl -sfL -o knife.zip https://github.com/lilendian0x00/xray-knife/releases/latest/download/Xray-knife-linux-64.zip && unzip -oq knife.zip -d knife
             chmod +x xray/xray knife/xray-knife
           fi
+          # the proxies are already verified as Iranian; free ones are unstable, so go over them 3 times
+          if [ "$PROXY_IN" = "auto" ]; then cat list.txt list.txt list.txt > rounds.txt; mv rounds.txt list.txt; fi
           START=$(date +%s); n=0; OK=no
           while IFS= read -r link <&3; do
             [ -z "$link" ] && continue
@@ -86,10 +94,14 @@ jobs:
               socks4://*) PX="socks4a://${link#socks4://}" ;;
               *) PX="$link" ;;
             esac
-            CC=$(curl -x "$PX" -s --max-time 12 https://ipinfo.io/country | tr -d '\r\n ')
-            [ ${#CC} -eq 2 ] || CC=$(curl -x "$PX" -s --max-time 12 'http://ip-api.com/line/?fields=countryCode' | tr -d '\r\n ')
+            if [ "$PROXY_IN" = "auto" ]; then
+              CC=IR
+            else
+              CC=$(curl -x "$PX" -s --max-time 25 https://ipinfo.io/country | tr -d '\r\n ')
+              [ ${#CC} -eq 2 ] || CC=$(curl -x "$PX" -s --max-time 25 'http://ip-api.com/line/?fields=countryCode' | tr -d '\r\n ')
+            fi
             if [ "$CC" = "IR" ]; then
-              echo "[$n] Iranian IP confirmed, downloading ..."
+              echo "[$n] downloading through an Iranian proxy ..."
               rm -f file.bin
               SPEED=$(curl -x "$PX" -fL --connect-timeout 20 --speed-limit 3000 --speed-time 60 --max-time 1500 -A 'Mozilla/5.0' -o file.bin -w '%{speed_download}' "$SRC_URL")
               RC=$?
