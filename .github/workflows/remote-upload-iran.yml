@@ -1,4 +1,4 @@
-# remote-upload-iran v5
+# remote-upload-iran v7
 name: remote-upload-iran
 on:
   workflow_dispatch:
@@ -47,6 +47,13 @@ jobs:
               curl -sfL --max-time 30 'https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=ir&proxy_format=protocolipport&format=text'; echo
               curl -sfL --max-time 30 'https://proxylist.geonode.com/api/proxy-list?country=IR&limit=500&page=1&sort_by=lastChecked&sort_type=desc' | jq -r '.data[] | .protocols[0] + "://" + .ip + ":" + .port'; echo
               curl -sfL --max-time 30 https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/proxylist.json | jq -r '.[] | select(.country_code=="IR") | . as $p | ("http","socks4","socks5") | select($p[.]=="1") | . + "://" + $p.ip + ":" + $p.port'; echo
+              # NiREvil list: lines of "IP port" with no protocol, so each one is tried as http, socks4 and socks5
+              curl -sfL --max-time 30 https://raw.githubusercontent.com/NiREvil/vless/main/sub/country_proxies/IR.txt | tr -d '\r' | awk 'NF>=2 {for (i=1;i<=split("http socks4 socks5",t," ");i++) print t[i] "://" $1 ":" $2}'; echo
+              G=https://raw.githubusercontent.com
+              curl -sfL --max-time 30 $G/proxyscrape/free-proxy-list/main/proxies/countries/ir/data.txt; echo
+              for t in http socks4 socks5; do curl -sfL --max-time 30 $G/databay-labs/free-proxy-list/master/by-country/ir/$t.txt | sed "s#^#$t://#"; echo; done
+              curl -sfL --max-time 40 $G/monosans/proxy-list/main/proxies.json | jq -r '.[] | select(.geolocation.country.iso_code=="IR") | "\(.protocol)://\(.host):\(.port)"'; echo
+              curl -sfL --max-time 30 $G/proxmint/free-proxy-list/main/proxies/all.json | jq -r '.proxies[] | select(.country=="ir") | "\(.protocol)://\(.ip):\(.port)"'; echo
             } | tr -d '\r' | grep -E '^(http|https|socks4|socks5)://[0-9.]+:[0-9]+$' | sort -u | shuf > list.txt
           else
             printf '%s\n' "$PROXY_IN" > list.txt
