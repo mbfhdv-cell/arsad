@@ -1,4 +1,4 @@
-# remote-upload-iran v2
+# remote-upload-iran v3
 name: remote-upload-iran
 on:
   workflow_dispatch:
@@ -55,10 +55,14 @@ jobs:
             socks4://*) PX="socks4a://${link#socks4://}" ;;
             *) PX="$link" ;;
           esac
-          CC=$(curl -x "$PX" -s --max-time 12 https://ipinfo.io/country | tr -d '\r\n ')
+          CC=$(curl -x "$PX" -s --max-time 25 https://ipinfo.io/country | tr -d '\r\n ')
+          [ ${#CC} -eq 2 ] || CC=$(curl -x "$PX" -s --max-time 25 'http://ip-api.com/line/?fields=countryCode' | tr -d '\r\n ')
+          [ ${#CC} -eq 2 ] && echo "answered, country $CC" >&2
           [ "$CC" = "IR" ] && echo "$link"
           SH
-            xargs -r -n 1 -P 40 bash check.sh < list.txt > good.txt
+            xargs -r -n 1 -P 40 bash check.sh < list.txt > good.txt 2> answered.txt
+            echo "proxies that answered: $(grep -c . answered.txt)"
+            sort answered.txt | uniq -c
             mv good.txt list.txt
             echo "working Iranian proxies: $(grep -c . list.txt)"
           fi
